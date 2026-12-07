@@ -14,12 +14,21 @@ See file license.txt for more information
 
 //#include "../../UNet.h"
 #include <errno.h>
+#include <memory>
+#include <type_traits>
+#include <QUuid>
+#include <QDir>
+#include "../../../Rdk/Core/Utilities/Recording/FileRecording.h"
 #include "../../../Rdk/Deploy/Include/rdk.h"
 
 namespace RDK {
 
-class RDK_LIB_TYPE UStatistic: public UNet
+class RDK_LIB_TYPE UStatistic: public UNet, public Recording::IRecordingComponent
 {
+public:
+bool IsRecordingParameter(const std::string& name) const override {return name=="RecordingFormat";}
+UProperty<int,UStatistic,ptPubParameter> RecordingFormat;
+UProperty<std::string,UStatistic,ptPubState> RecordingState;
 protected: // 
 //    
 UProperty<std::string,UStatistic, ptPubParameter> SavePath;
@@ -152,6 +161,82 @@ virtual bool AFSCalculate(void)=0;
 template<class T>
 class UStatisticMatrix: public RDK::UStatistic
 {
+private:
+std::unique_ptr<Recording::FileRecording> OwnedRecording;
+std::shared_ptr<Recording::RecordingSession> ExternalRecording;
+std::vector<std::uint64_t> RecordingStreams;
+std::vector<std::pair<int,int>> RecordingShapes;
+std::vector<bool> RecordingActive;
+Recording::RecordingSession* RecordingSessionPtr() {
+ return ExternalRecording?ExternalRecording.get():OwnedRecording?&OwnedRecording->Session():nullptr;
+}
+void CloseRecordingTrials(const char* reason,bool clear=false) {
+ if(auto* session=RecordingSessionPtr())for(std::size_t i=0;i<RecordingStreams.size();++i)if(RecordingStreams[i] && RecordingActive[i]) {
+  session->EndObservation(RecordingStreams[i],{{"complete",false},{"valid",false},{"reason",reason}});
+  RecordingActive[i]=false;
+ }
+ if(clear){RecordingStreams.clear();RecordingShapes.clear();RecordingActive.clear();}
+}
+bool RecordMatrices() {
+ if(RecordingState.GetData().find("recording_invalid:")==0)return true;
+ try {
+  if(AverageMode.GetData()!=0)throw Recording::TraceError("raw_recording_rejects_average_mode");
+  if(!RecordingSessionPtr()) {
+   const auto directory=QString::fromStdString(Environment->GetCurrentDataDir()+SavePath.GetData());
+   if(!QDir().mkpath(directory))throw Recording::TraceError("recording_directory_failed");
+   const auto path=QDir(directory).filePath("statistic-"+QUuid::createUuid().toString(QUuid::WithoutBraces)+".nmrec");
+   OwnedRecording=std::make_unique<Recording::FileRecording>(path,QJsonObject{{"owner",QString::fromStdString(GetName())},{"role","statistic"}});
+  }
+  auto* session=RecordingSessionPtr();
+  if(RecordingStreams.size()!=InputMatrixData->size()) {
+   CloseRecordingTrials("input_count_changed",true);
+   RecordingStreams.resize(InputMatrixData->size());RecordingShapes.resize(InputMatrixData->size(),{-1,-1});
+   RecordingActive.resize(InputMatrixData->size(),false);
+  }
+  for(std::size_t i=0;i<InputMatrixData->size();++i) {
+   const auto& matrix=InputMatrixData[i];const auto shape=std::make_pair(matrix.GetRows(),matrix.GetCols());
+   if(shape.first<=0 || shape.second<=0)throw Recording::TraceError("empty_statistic_matrix");
+   if(RecordingShapes[i]!=shape) {
+    if(RecordingStreams[i] && RecordingActive[i])session->EndObservation(RecordingStreams[i],{{"complete",false},{"valid",false},{"reason","shape_changed"}});
+    Recording::TraceSchema schema;
+    if constexpr(std::is_same_v<T,double>)schema.type=Recording::ValueType::Float64;
+    else if constexpr(std::is_same_v<T,int> && sizeof(int)==4)schema.type=Recording::ValueType::Int32;
+    else throw Recording::TraceError("unsupported_statistic_recording_scalar");
+    schema.dimensions={std::uint64_t(shape.first),std::uint64_t(shape.second)};
+    schema.channels.append(QJsonObject{{"name","matrix"},{"units","native_model_units"},
+     {"source",QString::fromStdString(GetName())+".InputMatrixData["+QString::number(qulonglong(i))+"]"}});
+    RecordingStreams[i]=session->RegisterStream(schema);RecordingShapes[i]=shape;
+    RecordingActive[i]=false;
+   }
+   if(!RecordingActive[i]) {
+    session->BeginTrial(RecordingStreams[i],{{"matrix_index",double(i)},{"rows",shape.first},{"columns",shape.second}});
+    RecordingActive[i]=true;
+   }
+   if constexpr(std::is_same_v<T,double>) {
+    session->AppendDoubleSource(RecordingStreams[i],GetTime().GetDoubleTime(),std::size_t(shape.first)*std::size_t(shape.second),
+     [&](std::size_t index){return matrix(int(index/std::size_t(shape.second)),int(index%std::size_t(shape.second)));});
+   } else if constexpr(std::is_same_v<T,int> && sizeof(int)==4) {
+    session->AppendIntSource(RecordingStreams[i],GetTime().GetDoubleTime(),std::size_t(shape.first)*std::size_t(shape.second),
+     [&](std::size_t index){return matrix(int(index/std::size_t(shape.second)),int(index%std::size_t(shape.second)));});
+   }
+   if(session->Status().invalid)throw Recording::TraceError(session->Status().reason);
+  }
+  RecordingState="recording";
+ } catch(const std::exception& e){RecordingState=std::string("recording_invalid:")+e.what();}
+ return true;
+}
+public:
+void SetRecordingSession(std::shared_ptr<Recording::RecordingSession> session) {
+ CloseRecordingTrials("recording_owner_changed",true);ExternalRecording=std::move(session);
+}
+void FinishRecording() {
+ if(RecordingState.GetData().find("recording_invalid:")==0)return;
+ try {
+  CloseRecordingTrials("controlled_close_no_scientific_window",true);
+  if(OwnedRecording){OwnedRecording->Close({{"execution","closed"}});OwnedRecording.reset();}
+  RecordingState="closed";
+ }catch(const std::exception& e){RecordingState=std::string("recording_invalid:")+e.what();}
+}
 public: // 
 ///      
 /// 0 -  
@@ -344,6 +429,7 @@ bool UStatisticMatrix<T>::AFSBuild(void)
 template<class T>
 bool UStatisticMatrix<T>::AFSReset(void)
 {
+ CloseRecordingTrials("reset");
   for(size_t i=0;i<LogFiles.size();i++)
   {
    if(LogFiles[i])
@@ -366,6 +452,7 @@ bool UStatisticMatrix<T>::AFSReset(void)
 template<class T>
 bool UStatisticMatrix<T>::AFSCalculate(void)
 {
+ if(RecordingFormat.GetData()==1)return RecordMatrices();
  if(first_calc)
  {
 	StartTime = time(NULL);

@@ -26,7 +26,8 @@ namespace RDK {
 // Конструкторы и деструкторы
 // ---------------------
 UStatistic::UStatistic(void)
- : SavePath("SavePath", this),
+ : RecordingFormat("RecordingFormat",this),RecordingState("RecordingState",this),
+   SavePath("SavePath", this),
    SubFolderAfterResetFlag("SubFolderAfterResetFlag", this),
    ForceCreateSavePath("ForceCreateSavePath", this),
    PrefixName("PrefixName", this),
@@ -82,6 +83,7 @@ bool UStatistic::SetTimeInterval(const double &value)
 // Восстановление настроек по умолчанию и сброс процесса счета
 bool UStatistic::ADefault(void)
 {
+ RecordingFormat=0;RecordingState="legacy";
  Activity=false;
  SubFolderAfterResetFlag=true;
  ForceCreateSavePath=false;
@@ -121,6 +123,13 @@ bool UStatistic::AReset(void)
 // Выполняет расчет этого объекта
 bool UStatistic::ACalculate(void)
 {
+ if(RecordingFormat.GetData()!=0) {
+  if(RecordingFormat.GetData()!=1 || NumSkipSteps.GetData()!=0 || TimeInterval.GetData()!=0. || ManualModeEnabled.GetData()) {
+   RecordingState="recording_invalid:raw_recording_rejects_skip_interval_or_manual_mode";
+   return true;
+  }
+  return AFSCalculate();
+ }
  if(CurrentStep<NumSkipSteps)
  {
   ++CurrentStep;
