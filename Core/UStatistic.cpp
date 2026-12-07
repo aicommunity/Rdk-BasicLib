@@ -123,7 +123,7 @@ bool UStatistic::AReset(void)
 // Выполняет расчет этого объекта
 bool UStatistic::ACalculate(void)
 {
- if(RecordingFormat.GetData()!=0) {
+ if(RecordingFormat.GetData()!=0 || HasRecordingSession()) {
   try {ValidateRawRecording();}
   catch(const std::exception& error){RecordingFailure(error.what());return true;}
   return AFSCalculate();

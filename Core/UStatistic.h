@@ -34,6 +34,7 @@ virtual void ValidateRawRecording() {
   throw Recording::TraceError("raw_recording_rejects_skip_interval_or_manual_mode");
 }
 virtual void RecordingFailure(const std::string& reason) {RecordingState="recording_invalid:"+reason;}
+virtual bool HasRecordingSession() {return false;}
 protected: // 
 //    
 UProperty<std::string,UStatistic, ptPubParameter> SavePath;
@@ -164,7 +165,7 @@ virtual bool AFSCalculate(void)=0;
 };
 
 template<class T>
-class UStatisticMatrix: public RDK::UStatistic
+class UStatisticMatrix: public RDK::UStatistic, public Recording::IRecordingSessionClient
 {
 private:
 std::unique_ptr<Recording::FileRecording> OwnedRecording;
@@ -231,6 +232,8 @@ bool RecordMatrices() {
  return true;
 }
 public:
+bool RecordingRequested() override {return RecordingFormat.GetData()!=0;}
+bool HasRecordingSession() override {return RecordingSessionPtr()!=nullptr;}
 void ValidateRawRecording() override {
  UStatistic::ValidateRawRecording();
  if(AverageMode.GetData()!=0)throw Recording::TraceError("raw_recording_rejects_average_mode");
@@ -239,7 +242,7 @@ void RecordingFailure(const std::string& reason) override {
  UStatistic::RecordingFailure(reason);
  if(auto* session=RecordingSessionPtr())session->Invalidate(reason);
 }
-void SetRecordingSession(std::shared_ptr<Recording::RecordingSession> session) {
+void SetRecordingSession(std::shared_ptr<Recording::RecordingSession> session) override {
  if(session) {
   ValidateRawRecording();
   if(session->Status().invalid || session->Status().closed)throw Recording::TraceError("statistic_session_not_writable");
@@ -249,13 +252,17 @@ void SetRecordingSession(std::shared_ptr<Recording::RecordingSession> session) {
  if(RecordingState.GetData().find("recording_invalid:")==0)throw Recording::TraceError(RecordingState.GetData());
  ExternalRecording=std::move(session);RecordingState=ExternalRecording?"attached":"closed";
 }
-void FinishRecording() {
+void FinishRecording() override {
  if(RecordingState.GetData().find("recording_invalid:")==0)return;
  try {
   CloseRecordingTrials("controlled_close_no_scientific_window",true);
   if(OwnedRecording){OwnedRecording->Close({{"execution","closed"}});OwnedRecording.reset();}
   RecordingState="closed";
  }catch(const std::exception& e){RecordingFailure(e.what());}
+}
+void DetachRecordingSession() noexcept override {
+ FinishRecording();ExternalRecording.reset();
+ RecordingStreams.clear();RecordingShapes.clear();RecordingActive.clear();
 }
 public: // 
 ///      
