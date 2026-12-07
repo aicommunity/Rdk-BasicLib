@@ -29,6 +29,11 @@ public:
 bool IsRecordingParameter(const std::string& name) const override {return name=="RecordingFormat";}
 UProperty<int,UStatistic,ptPubParameter> RecordingFormat;
 UProperty<std::string,UStatistic,ptPubState> RecordingState;
+virtual void ValidateRawRecording() {
+ if(RecordingFormat.GetData()!=1 || NumSkipSteps.GetData()!=0 || TimeInterval.GetData()!=0. || ManualModeEnabled.GetData())
+  throw Recording::TraceError("raw_recording_rejects_skip_interval_or_manual_mode");
+}
+virtual void RecordingFailure(const std::string& reason) {RecordingState="recording_invalid:"+reason;}
 protected: // 
 //    
 UProperty<std::string,UStatistic, ptPubParameter> SavePath;
@@ -180,7 +185,7 @@ void CloseRecordingTrials(const char* reason,bool clear=false) {
 bool RecordMatrices() {
  if(RecordingState.GetData().find("recording_invalid:")==0)return true;
  try {
-  if(AverageMode.GetData()!=0)throw Recording::TraceError("raw_recording_rejects_average_mode");
+  ValidateRawRecording();
   if(!RecordingSessionPtr()) {
    const auto directory=QString::fromStdString(Environment->GetCurrentDataDir()+SavePath.GetData());
    if(!QDir().mkpath(directory))throw Recording::TraceError("recording_directory_failed");
@@ -222,12 +227,27 @@ bool RecordMatrices() {
    if(session->Status().invalid)throw Recording::TraceError(session->Status().reason);
   }
   RecordingState="recording";
- } catch(const std::exception& e){RecordingState=std::string("recording_invalid:")+e.what();}
+ } catch(const std::exception& e){RecordingFailure(e.what());}
  return true;
 }
 public:
+void ValidateRawRecording() override {
+ UStatistic::ValidateRawRecording();
+ if(AverageMode.GetData()!=0)throw Recording::TraceError("raw_recording_rejects_average_mode");
+}
+void RecordingFailure(const std::string& reason) override {
+ UStatistic::RecordingFailure(reason);
+ if(auto* session=RecordingSessionPtr())session->Invalidate(reason);
+}
 void SetRecordingSession(std::shared_ptr<Recording::RecordingSession> session) {
- CloseRecordingTrials("recording_owner_changed",true);ExternalRecording=std::move(session);
+ if(session) {
+  ValidateRawRecording();
+  if(session->Status().invalid || session->Status().closed)throw Recording::TraceError("statistic_session_not_writable");
+ }
+ if(ExternalRecording==session)return;
+ FinishRecording();
+ if(RecordingState.GetData().find("recording_invalid:")==0)throw Recording::TraceError(RecordingState.GetData());
+ ExternalRecording=std::move(session);RecordingState=ExternalRecording?"attached":"closed";
 }
 void FinishRecording() {
  if(RecordingState.GetData().find("recording_invalid:")==0)return;
@@ -235,7 +255,7 @@ void FinishRecording() {
   CloseRecordingTrials("controlled_close_no_scientific_window",true);
   if(OwnedRecording){OwnedRecording->Close({{"execution","closed"}});OwnedRecording.reset();}
   RecordingState="closed";
- }catch(const std::exception& e){RecordingState=std::string("recording_invalid:")+e.what();}
+ }catch(const std::exception& e){RecordingFailure(e.what());}
 }
 public: // 
 ///      

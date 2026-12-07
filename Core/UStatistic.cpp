@@ -124,10 +124,8 @@ bool UStatistic::AReset(void)
 bool UStatistic::ACalculate(void)
 {
  if(RecordingFormat.GetData()!=0) {
-  if(RecordingFormat.GetData()!=1 || NumSkipSteps.GetData()!=0 || TimeInterval.GetData()!=0. || ManualModeEnabled.GetData()) {
-   RecordingState="recording_invalid:raw_recording_rejects_skip_interval_or_manual_mode";
-   return true;
-  }
+  try {ValidateRawRecording();}
+  catch(const std::exception& error){RecordingFailure(error.what());return true;}
   return AFSCalculate();
  }
  if(CurrentStep<NumSkipSteps)
